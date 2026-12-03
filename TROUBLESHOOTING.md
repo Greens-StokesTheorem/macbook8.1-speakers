@@ -158,7 +158,8 @@ speaker converter `0x0a` or replaces good EFI state with saved state:
   PCM is back.
 - **Unmasking `alsa-restore.service` / restoring `/var/lib/alsa/asound.state`.**
   Saved mixer state written on top of the codec is what put the machine here in
-  the first place. `alsa-restore` is masked deliberately.
+  the first place. `install.sh` masks `alsa-restore`, `alsa-state` and
+  `alsa-utils` and deletes the state file; `install.sh -r` puts them back.
 - **Adding extra "fix-up" writes to converter `0x0a`.** The only writes that
   belong there are the ones EFI makes (see `efi_recover.py replay_regs()`); the
   channel-count write added by the driver is the one exception, and it mirrors

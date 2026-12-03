@@ -9,8 +9,12 @@ Everything here is shipped as one DKMS install. After it, a **plain cold boot**
 plays through normal PipeWire with no manual steps, no scripts re-arming
 anything, and no "run this after every reboot".
 
-Status: validated end-to-end on **Debian 13, kernel 7.2.6** and previously on
-Ubuntu with kernel 6.17. Suspend/resume is handled by a small recovery service
+Status: **works reliably on the machine it was developed on** (Debian 13, kernel
+7.2.x, previously validated on Ubuntu with kernel 6.17). It is a single-machine
+fix, not a distro package: if your model or kernel differs, read
+[`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) first and expect to debug. The
+installer is reversible (`install.sh -r`) and touches only its own modules and
+configs. Suspend/resume is handled by a small recovery service
 (see [Suspend / resume](#suspend--resume)).
 
 ---
@@ -123,7 +127,8 @@ state at runtime as a rescue tool.
 ## Install
 
 Requirements: gcc, make, dkms, wget, matching kernel headers, and `hda-verb`
-(from `alsa-tools`) if you want the diagnostics.
+(from `alsa-tools`) if you want the diagnostics. `install.sh` checks these first
+and stops with the exact `apt install` line if something is missing.
 
 ```bash
 sudo apt install gcc make dkms wget alsa-tools
@@ -138,6 +143,12 @@ sudo reboot
   patched modules (`snd-hda-codec-cs420x`, `snd-hda-codec-generic`,
   `snd-hda-intel`) automatically on every kernel upgrade;
 - installs `/etc/modprobe.d/mb81-singlecmd.conf` (`single_cmd=1 power_save=0`);
+- **masks `alsa-restore`/`alsa-state`/`alsa-utils` and deletes
+  `/var/lib/alsa/asound.state`** — saved mixer state (IEC958 switches off, a
+  stereo format left on the TDM converter) written back over the codec is what
+  originally sent this machine silent, so it must never be replayed;
+- installs `/etc/tlp.d/99-mb81-speaker.conf` **when TLP is present**, so TLP
+  cannot re-enable HDA runtime PM and drop the amplifier rails;
 - installs the two per-user runtime configs (PipeWire EQ sink + WirePlumber
   raw-PCM speaker node) into the invoking user's home;
 - installs and enables the headphone jack watcher (user unit) and the
@@ -224,6 +235,9 @@ patch_cirrus/                  C sources for all three module patches
    patch_cirrus_macbook81_setup.h  -> EFI-chime-state bring-up (causes 5, 6)
 Makefile_cs420x / Makefile_cirrus / Makefile_azx   out-of-tree build makefiles
 mb81-singlecmd.conf            modprobe.d: single_cmd=1 power_save=0  (part B)
+mb81-tlp.conf                  TLP drop-in (only if TLP is installed): keep
+                               HDA runtime PM off the amp rails
+.github/workflows/checks.yml   CI: shell/python syntax, no home paths, no artifacts
 51-macbook81-speaker.conf      PipeWire EQ filter-chain sink (macOS-style speaker EQ)
 51-mb81-rawpcm-speaker.conf    WirePlumber: raw-PCM mode, the 4ch speaker node,
                                microphone disabled

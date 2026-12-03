@@ -1,0 +1,56 @@
+name: checks
+
+# Cheap guard rails: these catch syntax errors and accidental breakage in the
+# scripts without needing a MacBook8,1 (and without ever touching a kernel).
+on:
+  push:
+  pull_request:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: shell syntax
+        run: |
+          set -e
+          shopt -s nullglob
+          files=(*.sh tools/*.sh)
+          echo "checking ${#files[@]} shell scripts"
+          for f in "${files[@]}"; do
+            printf '  %s\n' "$f"
+            bash -n "$f"
+          done
+
+      - name: python syntax
+        run: |
+          set -e
+          python3 -m py_compile efi_recover.py tools/coefcheck.py
+          echo "  python OK"
+
+      - name: services and configs are readable
+        run: |
+          set -e
+          for f in *.service; do
+            printf '  %s\n' "$f"
+            test -s "$f"
+          done
+
+      - name: no personal paths committed
+        run: |
+          set -e
+          if grep -rn --exclude-dir=.git -E '/home/[a-z0-9_]+/' . ; then
+            echo "ERROR: absolute home paths must not be committed" >&2
+            exit 1
+          fi
+          echo "  clean"
+
+      - name: generated files not tracked
+        run: |
+          set -e
+          if git ls-files | grep -E '^(Makefile$|build/|__pycache__/)' ; then
+            echo "ERROR: build artifacts tracked (see .gitignore)" >&2
+            exit 1
+          fi
+          echo "  clean"

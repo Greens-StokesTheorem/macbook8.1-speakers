@@ -16,6 +16,14 @@
 #       resume_recover.sh + efi_recover.py -> /usr/local/bin/
 #       mb81-resume-recover.service -> /etc/systemd/system/ (runs on every resume)
 #
+# plus system hygiene, so nothing overwrites the codec state afterwards:
+#   masks alsa-restore.service / alsa-state.service / alsa-utils.service and
+#   deletes /var/lib/alsa/asound.state — saved mixer state (IEC958 switches off,
+#   wrong stream formats) written back over the codec is what originally sent
+#   this machine silent
+#   installs /etc/tlp.d/99-mb81-speaker.conf when TLP is present, so TLP cannot
+#   re-enable HDA runtime PM (a D3 cycle drops the class-D amp rails)
+#
 # Run:  sudo bash install.sh
 # Remove: sudo bash install.sh -r
 set -eu
@@ -42,6 +50,28 @@ user_systemctl() {
         XDG_RUNTIME_DIR="/run/user/$real_uid" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$real_uid/bus" \
         systemctl --user "$@"
+}
+
+# Fail early with something actionable, instead of dying halfway through a
+# kernel-source build with a compiler error nobody can act on.
+preflight() {
+    local missing=() cmd
+    for cmd in gcc make dkms wget depmod; do
+        command -v "$cmd" > /dev/null 2>&1 || missing+=("$cmd")
+    done
+    [[ -d "/lib/modules/$(uname -r)/build" ]] || missing+=("linux-headers-$(uname -r)")
+    if ((${#missing[@]})); then
+        echo "ERROR: missing prerequisites:" >&2
+        printf '  - %s\n' "${missing[@]}" >&2
+        echo >&2
+        echo "On Debian/Ubuntu:" >&2
+        echo "  sudo apt install gcc make dkms wget linux-headers-$(uname -r)" >&2
+        exit 1
+    fi
+    if ! command -v hda-verb > /dev/null 2>&1; then
+        echo "NOTE: hda-verb (package alsa-tools) not installed."
+        echo "      Only needed for the diagnostics in TROUBLESHOOTING.md; install is unaffected."
+    fi
 }
 
 # Rebuild the initramfs. Both the patched modules and mb81-singlecmd.conf (the
@@ -82,14 +112,41 @@ if [[ $action == 'remove' ]]; then
     rm -f "$pw_dir/51-macbook81-speaker.conf"
     rm -f "$wp_dir/51-mb81-rawpcm-speaker.conf"
     rm -f "$wp_dir/51-mb81-disable-iec958.conf"   # legacy name (pre raw-PCM)
+    echo "=== restoring system defaults (alsa state restore, TLP) ==="
+    # Undo what this installer masked/installed. Saved mixer state is safe again
+    # once the stock drivers are back.
+    systemctl unmask alsa-restore.service alsa-state.service alsa-utils.service 2>/dev/null || true
+    rm -f /etc/tlp.d/99-mb81-speaker.conf
     depmod -a
     refresh_initramfs
     echo "DONE. Reboot to fall back to the stock in-tree drivers."
     exit 0
 fi
 
+preflight
+
 echo "=== (B) modprobe.d: single_cmd=1 ==="
 install -m 0644 mb81-singlecmd.conf /etc/modprobe.d/mb81-singlecmd.conf
+
+echo "=== system hygiene: saved mixer state must never be replayed onto the codec ==="
+# alsa-restore/alsa-utils replay /var/lib/alsa/asound.state at boot. State saved
+# from a *broken* boot (IEC958 switches off, a 2-channel format left on the TDM
+# converter) is what originally sent this machine silent, so it must not come
+# back. `install.sh -r` unmasks these again.
+systemctl mask alsa-restore.service alsa-state.service alsa-utils.service 2>/dev/null || true
+rm -f /var/lib/alsa/asound.state
+echo "    masked alsa-restore/alsa-state/alsa-utils; removed /var/lib/alsa/asound.state"
+
+echo "=== TLP: keep HDA runtime PM off the class-D amp ==="
+if [[ -d /etc/tlp.d ]]; then
+    # TLP defaults SOUND_POWER_SAVE_ON_AC/BAT to 1 and re-applies it at runtime,
+    # which would override the `power_save=0` module option and let a D3 cycle
+    # drop the amp rails. Applies the next time TLP starts (a reboot does it).
+    install -m 0644 mb81-tlp.conf /etc/tlp.d/99-mb81-speaker.conf
+    echo "    installed /etc/tlp.d/99-mb81-speaker.conf"
+else
+    echo "    TLP not present; power_save=0 in modprobe.d already covers runtime PM."
+fi
 
 echo "=== PipeWire EQ sink + WirePlumber raw-PCM speaker (user: $real_user) ==="
 install -d -o "$real_user" -g "$real_user" "$pw_dir" "$wp_dir"
