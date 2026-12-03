@@ -71,6 +71,25 @@ fetch_kernel_src() {
     kernel_src_topdir="linux-$ver"
 }
 
+# Prefer a source tarball already installed locally: it is the exact
+# distro-patched HDA source for this kernel, matches the ABI, and avoids a
+# ~160 MB download. kernel.org below remains the fallback.
+for cand in \
+    "/usr/src/linux-source-$kernel_version.tar.xz" \
+    "/usr/src/linux-source-$kernel_patch_version.tar.xz" \
+    "/usr/src/linux-source-$kernel_version.tar.bz2" \
+    "/usr/src/linux-source-$kernel_patch_version.tar.bz2" \
+    "/usr/src/linux-source-$kernel_short_version.tar.xz" \
+    "/usr/src/linux-source-$kernel_short_version.tar.bz2"; do
+    [[ -f $cand ]] || continue
+    if tar -tf "$cand" > /dev/null 2>&1; then
+        kernel_src_archive="$cand"
+        kernel_src_topdir="$(tar -tf "$cand" 2>/dev/null | head -1 | cut -d/ -f1)"
+        echo "=== using local kernel source: $cand ==="
+        break
+    fi
+done
+
 # Try the distro-tagged name, then the plain upstream point release (exact
 # match — best), then the major.minor mainline tarball.
 tried_versions=""

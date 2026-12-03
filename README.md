@@ -9,12 +9,14 @@ Everything here is shipped as one DKMS install. After it, a **plain cold boot**
 plays through normal PipeWire with no manual steps, no scripts re-arming
 anything, and no "run this after every reboot".
 
-Status: **works reliably on the machine it was developed on** (Debian 13, kernel
-7.2.x, previously validated on Ubuntu with kernel 6.17). It is a single-machine
-fix, not a distro package: if your model or kernel differs, read
-[`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) first and expect to debug. The
-installer is reversible (`install.sh -r`) and touches only its own modules and
-configs. Suspend/resume is handled by a small recovery service
+Status: works on Debian 13 (kernel 7.2.x), Ubuntu (6.17) and Omarchy/Arch
+(kernel 7.2.15-4), the last two with the driver unmodified. It is still a
+machine-specific fix, not a distro package: the driver logic is portable, the
+packaging is not. If your distro differs, read [`PORTING.md`](PORTING.md) (the
+five places to adapt) and [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md). The
+installer is reversible (`install.sh -r`), refuses to run on a non-MacBook8,1
+unless `--force`, and touches only its own modules and configs.
+Suspend/resume is handled by a small recovery service
 (see [Suspend / resume](#suspend--resume)).
 
 ---
@@ -156,8 +158,17 @@ sudo reboot
 - rebuilds the initramfs (required: the modules and the modprobe softdep are
   baked in there, and DKMS alone does not do it).
 
-The build downloads the matching kernel source tarball from kernel.org to patch
-pristine HDA sources, then caches it under `/var/cache/mb81-kernel-src`.
+The build prefers a locally installed `/usr/src/linux-source-<version>.tar.*`
+(the distro-matched HDA tree); otherwise it downloads the matching tarball from
+kernel.org and caches it under `/var/cache/mb81-kernel-src`.
+
+Flags:
+
+| Flag | Effect |
+|---|---|
+| `--force` | install even if `/sys/class/dmi/id/product_name` is not `MacBook8,1` (the installer replaces three kernel modules system-wide) |
+| `-r`, `--remove` | uninstall, unmask `alsa-restore`/`alsa-utils`, restore `asound.state` and the TLP setting |
+| `MB81_ENABLE_MIC=1` | also expose the microphone (`sudo -E MB81_ENABLE_MIC=1 bash install.sh`) — untested, the ADC shares a clock domain with the speaker path |
 
 ### Uninstall
 
@@ -174,25 +185,29 @@ take over on the next boot.
 ## Verify it worked
 
 ```bash
-# the raw speaker sink + EQ chain exist
-wpctl status | grep -i speaker
-#   MacBook_Speaker_Raw      <- 4ch TDM device (device 2), pinned open
-#   input.MacBook_Speaker    <- default EQ sink, play here
-#   MacBook_Speaker_DSP_Out  <- EQ output, targets the Raw node
-
-# the patched modules came from updates/dkms
-modinfo -n snd-hda-intel snd-hda-codec-cs420x snd-hda-codec-generic
-
-# the no-reset attach fired
-sudo dmesg | grep "attaching to running EFI link without reset"
-
-# the speaker converter has its OWN stream tag and the right format
-grep -A2 "^Node 0x0a" /proc/asound/card1/codec#0 | grep -E "Converter|Digital"
-sudo hda-verb /dev/snd/hwC1D0 0x0a 0xf2d 0     # want 0x0003
-
-# make a noise
-speaker-test -c2 -t sine -f 440 -D pipewire
+sudo bash verify.sh            # PASS/FAIL summary, exit 0 = all good
+sudo bash verify.sh --tone     # same, then a QUIET 3 s tone at 8% volume,
+                               # restoring the previous volume afterwards
 ```
+
+It checks: modules come from `updates/dkms`, the CS4208 is bound, the speaker PCM
+exists and the false S/PDIF one does not, the microphone is closed,
+`0x0a STREAM_FORMAT = 0x4013`, `CVT_CHAN_COUNT = 0x3`, `TDM_ENABLE = 1`,
+`coef 0x1f = 0x0`, distinct stream tags, and the PipeWire default sink / raw node
+/ EQ node.
+
+Manual equivalents, if you prefer:
+
+```bash
+wpctl status | grep -i speaker
+modinfo -n snd-hda-intel snd-hda-codec-cs420x snd-hda-codec-generic
+sudo dmesg | grep "attaching to running EFI link without reset"
+grep -A3 "^Node 0x0a" /proc/asound/card1/codec#0 | grep -E "Converter|Digital"
+sudo hda-verb /dev/snd/hwC1D0 0x0a 0xf2d 0     # want 0x0003
+```
+
+Do **not** use a bare `speaker-test -t sine` at full volume unless you want to
+startle yourself and everyone nearby - the internal speakers are loud.
 
 If it is silent, work through [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) —
 in particular, reload the browser tab: Firefox/Chrome stay *corked* across any
@@ -247,8 +262,10 @@ efi_recover.py                 D3hot->D0 + EFI replay; also clears the clock lat
 mb81-resume-recover.service    runs the heal on every resume
 tools/grab-state.sh            one-shot state capture for a silent machine
 tools/coefcheck.py             read-only codec vs EFI-image audit
+verify.sh                      PASS/FAIL end-to-end check (--tone: quiet test)
 HOW_IT_WORKS.md                the long version: every bug, how it was found
 TROUBLESHOOTING.md             symptom -> cause checklist and the known-good state
+PORTING.md                     the five seams to adapt for another distro
 ```
 
 `build/` is created during the build (kernel source extraction) and is
@@ -258,10 +275,10 @@ git-ignored.
 
 ## Known rough edges
 
-- **Microphone is disabled** by the WirePlumber rule. The ADC shares clock
-  domains with the TDM speaker path and was suspected of de-syncing it; it is not
-  wanted on this setup and stays off. Re-enabling is untested — if you do, expect
-  to need the heal.
+- **Microphone is disabled by default** by the WirePlumber rule. The ADC shares
+  clock domains with the TDM speaker path and is known to de-sync it; it is not
+  wanted on this setup. `MB81_ENABLE_MIC=1` turns it on (untested — expect to
+  need the heal if you then open a capture stream).
 - **Jack switching is done by a small user unit** rather than ACP, because the
   card runs in raw-PCM mode (`api.alsa.use-acp = false`) for the custom 4-channel
   speaker device, so there are no ACP ports for PipeWire to switch. Plugging in

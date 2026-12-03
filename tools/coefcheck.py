@@ -90,10 +90,22 @@ for label, nid, verb, want in regs:
     got = hda(nid, verb, 0)
     if got is None:
         print(f"  {label}: <no response>")
-    elif want is None:
+        continue
+    if want is None:
         print(f"  {label}: 0x{got:x}")
-    else:
-        print(f"  {label}: got=0x{got:x}  want=0x{want:x}  {'ok' if got == want else '** MISMATCH **'}")
+        continue
+    cmp_got, cmp_want, note = got, want, ""
+    if verb == 0xF15:  # GPIO_DATA: compare the pins we drive, not the sense pins
+        # GPIO3 is an INPUT (jack sense) even though GPIO_ENABLE sets its bit, so
+        # its data bit reflects the pin, not our output. Without masking, a
+        # healthy machine reports 0x9 vs 0x1 and a false MISMATCH.
+        dirbits = hda(0x01, 0xF17, 0)
+        if dirbits is not None:
+            cmp_got &= dirbits
+            cmp_want &= dirbits
+            note = f"   (output pins 0x{dirbits:x} only; input bits 0x{got & ~dirbits:x} ignored)"
+    ok = cmp_got == cmp_want
+    print(f"  {label}: got=0x{got:x}  want=0x{want:x}  {'ok' if ok else '** MISMATCH **'}{note}")
 
 # --- 2. the plain coefficient range 0x00-0x3f -------------------------------
 print("\n== coefficients 0x00-0x3f (want = EFI image) ==")

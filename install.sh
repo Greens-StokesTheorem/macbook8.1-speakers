@@ -24,6 +24,12 @@
 #   installs /etc/tlp.d/99-mb81-speaker.conf when TLP is present, so TLP cannot
 #   re-enable HDA runtime PM (a D3 cycle drops the class-D amp rails)
 #
+# Flags:
+#   --force            install even if /sys/class/dmi/id/product_name != MacBook8,1
+#   -r | --remove      uninstall and restore system defaults
+#   MB81_ENABLE_MIC=1  also expose the microphone (untested; the ADC shares a
+#                      clock domain with the TDM speaker path)
+#
 # Run:  sudo bash install.sh
 # Remove: sudo bash install.sh -r
 set -eu
@@ -32,13 +38,29 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$here"
 
 action='install'
-[[ "${1:-}" == "-r" || "${1:-}" == "-u" || "${1:-}" == "--remove" ]] && action='remove'
+force=0
+for arg in "$@"; do
+    case "$arg" in
+        -r|-u|--remove) action='remove' ;;
+        --force)        force=1 ;;
+        *) echo "unknown option: $arg" >&2
+           echo "usage: sudo bash $0 [-r|--remove] [--force]" >&2
+           exit 2 ;;
+    esac
+done
 
-[[ $EUID -ne 0 ]] && { echo "must be root: sudo bash $0 ${1:-}"; exit 1; }
+[[ $EUID -ne 0 ]] && { echo "must be root: sudo bash $0 $*"; exit 1; }
 
 # Resolve the invoking (non-root) user so the PipeWire/WirePlumber configs land
-# in their per-user config dirs, not root's.
-real_user="${SUDO_USER:-$USER}"
+# in their per-user config dirs, not root's. SUDO_USER covers `sudo`; a login
+# shell, `su`, a provisioning script or a service has no SUDO_USER, so fall back
+# to the first human account in the login session (same logic as
+# resume_recover.sh).
+real_user="${SUDO_USER:-}"
+if [[ -z $real_user || $real_user == root ]]; then
+    real_user="$(loginctl list-users --no-legend 2>/dev/null | awk '$1>=1000{print $2; exit}')"
+fi
+[[ -z $real_user ]] && real_user="${USER:-root}"
 real_home="$(getent passwd "$real_user" | cut -d: -f6)"
 real_uid="$(id -u "$real_user")"
 pw_dir="$real_home/.config/pipewire/pipewire.conf.d"
@@ -64,13 +86,36 @@ preflight() {
         echo "ERROR: missing prerequisites:" >&2
         printf '  - %s\n' "${missing[@]}" >&2
         echo >&2
-        echo "On Debian/Ubuntu:" >&2
-        echo "  sudo apt install gcc make dkms wget linux-headers-$(uname -r)" >&2
+        echo "Install them with your package manager, e.g.:" >&2
+        echo "  Debian/Ubuntu : sudo apt install gcc make dkms wget alsa-tools linux-headers-$(uname -r)" >&2
+        echo "  Arch/Omarchy  : sudo pacman -S gcc make dkms wget alsa-utils linux-headers" >&2
+        echo "  Fedora        : sudo dnf install gcc make dkms wget alsa-tools kernel-devel" >&2
+        echo "  openSUSE      : sudo zypper install gcc make dkms wget alsa-utils kernel-devel" >&2
         exit 1
     fi
     if ! command -v hda-verb > /dev/null 2>&1; then
-        echo "NOTE: hda-verb (package alsa-tools) not installed."
-        echo "      Only needed for the diagnostics in TROUBLESHOOTING.md; install is unaffected."
+        echo "NOTE: hda-verb (from alsa-tools / alsa-utils) not installed."
+        echo "      Only needed for the diagnostics in TROUBLESHOOTING.md and verify.sh."
+    fi
+}
+
+# The installer replaces three kernel modules system-wide. Only do that on the
+# machine this was written for unless the user insists.
+check_machine() {
+    local product
+    product="$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)"
+    if [[ $product != "MacBook8,1" && $force -eq 0 ]]; then
+        echo "ERROR: this installer is for the MacBook8,1 (12-inch MacBook, Early 2015)." >&2
+        echo "       Detected product_name: ${product:-<unknown>}." >&2
+        echo >&2
+        echo "It patches snd-hda-intel / snd-hda-codec-generic / snd-hda-codec-cs420x" >&2
+        echo "system-wide; on another machine that is not what you want." >&2
+        echo >&2
+        echo "If you are porting it and know the risk, re-run with --force." >&2
+        exit 1
+    fi
+    if [[ $product != "MacBook8,1" ]]; then
+        echo "WARNING: --force on product_name ${product:-<unknown>}; continuing anyway."
     fi
 }
 
@@ -85,11 +130,21 @@ preflight() {
 # MB81_SKIP_INITRAMFS=1 suppressing the nested one.
 refresh_initramfs() {
     echo "=== refreshing initramfs (so new modules + softdep reach boot) ==="
-    if command -v update-initramfs > /dev/null; then
+    # Detect the tool rather than the distro: Debian/Ubuntu, Arch/Omarchy
+    # (Limine UKI), plain mkinitcpio, and dracut-based systems.
+    if command -v update-initramfs > /dev/null 2>&1; then
         update-initramfs -u -k all
+    elif command -v limine-mkinitcpio > /dev/null 2>&1; then
+        limine-mkinitcpio
+    elif command -v mkinitcpio > /dev/null 2>&1; then
+        mkinitcpio -P
+    elif command -v dracut > /dev/null 2>&1; then
+        dracut --regenerate-all --force
     else
-        echo "WARNING: no update-initramfs found. Refresh the initramfs by hand,"
-        echo "         or the installed modules will NOT be the ones used at boot."
+        echo "WARNING: no known initramfs tool (update-initramfs, mkinitcpio, dracut)."
+        echo "         The modules are installed; if your boot loads them from the"
+        echo "         initramfs, refresh it by hand or the softdep will not apply."
+        echo "         See PORTING.md."
     fi
 }
 
@@ -117,6 +172,10 @@ if [[ $action == 'remove' ]]; then
     # once the stock drivers are back.
     systemctl unmask alsa-restore.service alsa-state.service alsa-utils.service 2>/dev/null || true
     rm -f /etc/tlp.d/99-mb81-speaker.conf
+    if [[ -f /var/lib/alsa/asound.state.mb81-backup ]]; then
+        mv /var/lib/alsa/asound.state.mb81-backup /var/lib/alsa/asound.state
+        echo "    restored asound.state from the installer backup"
+    fi
     depmod -a
     refresh_initramfs
     echo "DONE. Reboot to fall back to the stock in-tree drivers."
@@ -124,6 +183,7 @@ if [[ $action == 'remove' ]]; then
 fi
 
 preflight
+check_machine
 
 echo "=== (B) modprobe.d: single_cmd=1 ==="
 install -m 0644 mb81-singlecmd.conf /etc/modprobe.d/mb81-singlecmd.conf
@@ -133,9 +193,16 @@ echo "=== system hygiene: saved mixer state must never be replayed onto the code
 # from a *broken* boot (IEC958 switches off, a 2-channel format left on the TDM
 # converter) is what originally sent this machine silent, so it must not come
 # back. `install.sh -r` unmasks these again.
+# Note: this affects every card on the machine, not just the CS4208 - a saved
+# mixer state is only meaningful if nothing ever wrote a bad one.
 systemctl mask alsa-restore.service alsa-state.service alsa-utils.service 2>/dev/null || true
-rm -f /var/lib/alsa/asound.state
-echo "    masked alsa-restore/alsa-state/alsa-utils; removed /var/lib/alsa/asound.state"
+if [[ -f /var/lib/alsa/asound.state ]]; then
+    mv /var/lib/alsa/asound.state /var/lib/alsa/asound.state.mb81-backup
+    echo "    moved asound.state -> asound.state.mb81-backup (install.sh -r restores it)"
+else
+    echo "    no saved asound.state"
+fi
+echo "    masked alsa-restore/alsa-state/alsa-utils (system-wide)"
 
 echo "=== TLP: keep HDA runtime PM off the class-D amp ==="
 if [[ -d /etc/tlp.d ]]; then
@@ -152,8 +219,16 @@ echo "=== PipeWire EQ sink + WirePlumber raw-PCM speaker (user: $real_user) ==="
 install -d -o "$real_user" -g "$real_user" "$pw_dir" "$wp_dir"
 install -m 0644 -o "$real_user" -g "$real_user" \
     51-macbook81-speaker.conf "$pw_dir/51-macbook81-speaker.conf"
-install -m 0644 -o "$real_user" -g "$real_user" \
-    51-mb81-rawpcm-speaker.conf "$wp_dir/51-mb81-rawpcm-speaker.conf"
+if [[ "${MB81_ENABLE_MIC:-0}" == "1" ]]; then
+    echo "    MB81_ENABLE_MIC=1: exposing the microphone (untested - see README)"
+    sed '/^[[:space:]]*# >>> mic/,/^[[:space:]]*# <<< mic/d' \
+        51-mb81-rawpcm-speaker.conf > "$wp_dir/51-mb81-rawpcm-speaker.conf"
+    chown "$real_user:$real_user" "$wp_dir/51-mb81-rawpcm-speaker.conf"
+    chmod 0644 "$wp_dir/51-mb81-rawpcm-speaker.conf"
+else
+    install -m 0644 -o "$real_user" -g "$real_user" \
+        51-mb81-rawpcm-speaker.conf "$wp_dir/51-mb81-rawpcm-speaker.conf"
+fi
 # Remove the legacy iec958-disable rule if a previous install left it (its job
 # is now folded into 51-mb81-rawpcm-speaker.conf, which disables device 1).
 rm -f "$wp_dir/51-mb81-disable-iec958.conf"

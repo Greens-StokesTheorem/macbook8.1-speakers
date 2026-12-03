@@ -1,8 +1,18 @@
 # Troubleshooting — MacBook8,1 CS4208 speakers
 
 Work top to bottom. Each step is a command you can paste and a value you can
-compare. `hwC1D0` assumes the codec is card 1 as usual; check
-`grep CS4208 /proc/asound/card*/codec#0` if your card numbering differs.
+compare.
+
+The examples use `hwC1D0` (codec on card 1). If your card numbering differs, get
+it first:
+
+```bash
+CARD=$(grep -l "Cirrus Logic CS4208" /proc/asound/card*/codec#0 \
+       | sed -n 's|.*card\([0-9]*\)/codec#0|\1|p')
+echo "CS4208 is card $CARD -> hwC${CARD}D0, /proc/asound/card$CARD"
+```
+
+For a PASS/FAIL summary instead of reading values, run `sudo bash verify.sh`.
 
 **First, always:** if the sinks and streams look right but nothing plays, reload
 the page/tab. Firefox and Chrome stay **corked** across any audio restart and
@@ -143,6 +153,23 @@ clear a latched clock fault), re-attaches the patched driver, prints
 
 Use it for: `coef 0x1f = 0x400`, unknown failures, and as the manual form of the
 suspend/resume recovery.
+
+---
+
+## Expected, harmless messages
+
+Do not chase these:
+
+- **`snd_hda_intel ... spurious response`** — normal with `single_cmd=1`. The
+  CS4208 returns a stray response during enumeration and `hda-verb` reads; the
+  values returned are still correct.
+- **`spa.alsa: hw:1,0p: Channels doesn't match (requested 64, got 2)`** — SPA
+  probing the raw PCM; harmless.
+- **`Failed to sign module`** — DKMS could not sign for Secure Boot (usually a
+  `sign-file`/OpenSSL mismatch). Modules load with Secure Boot off; with it on
+  they will be rejected. See `PORTING.md`.
+- **`Deprecated feature: CLEAN`** in old DKMS versions — this repo no longer
+  uses a `CLEAN=` key, so this only appears with a stale DKMS package.
 
 ---
 
