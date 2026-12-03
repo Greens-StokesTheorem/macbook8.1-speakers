@@ -269,3 +269,8 @@ This was done by someone with no prior driver experience, mostly by symptom
 chasing and register diffing, with a lot of help from Claude. Expect the code to
 be pragmatic rather than idiomatic; `HOW_IT_WORKS.md` tries to explain the
 reasoning behind every write so it can be checked rather than trusted.
+
+## License
+
+GPL-2.0 — see [`LICENSE`](LICENSE). The driver sources under `patch_cirrus/` are
+derived from the Linux kernel's HDA code and keep the kernel's license.
